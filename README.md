@@ -8,11 +8,13 @@ trackpy tracks Python package installations in project-specific directories, sep
 
 ## Features
 
-- **Project-local package installation** - Packages install to `python_libs/` within your project
+- **Project-local package installation** - Packages install to python_libs/ within your project
 - **Installation tracking** - Records what you install, when, and how
-- **Dependency separation** - Distinguishes manual installs from auto-installed dependencies  
+- **Dependency separation** - Distinguishes manual installs from auto-installed dependencies
 - **Container integration** - Works with Singularity containers or native Python
 - **Reproducibility tools** - Generates requirements.txt, install scripts, and reports
+- **Singularity support** - Generate and build container definitions
+- **Environment parsing** - Import from requirements.txt and conda environment.yml
 - **Multiple output formats** - Text, table, TSV, and JSON outputs
 
 ## Quick Start
@@ -116,6 +118,7 @@ my_project/
 ├── .python_install_history.json  # Installation log (JSON)
 ├── .python_install_history.txt   # Installation log (text)
 ├── run_ipython.sh            # IPython launcher
+├── Singularity.def           # Container definition (generated)
 ├── scanpy.sif                # Singularity container (optional)
 └── README.md
 ```
@@ -125,27 +128,73 @@ my_project/
 ### Environment Detection
 
 trackpy automatically detects whether it's running in:
-- **Singularity container** - Uses `/project` paths
+
+- **Singularity container** - Uses /project paths
 - **Native Python** - Uses current directory paths
 
 ### Package Installation
 
 When you install with `trackpy.install_pip()`:
+
 1. Captures list of packages before installation
-2. Runs `pip install` to `python_libs/`
+2. Runs pip install to python_libs/
 3. Captures list of packages after installation
 4. Records what was explicitly requested vs dependencies
-5. Logs to `.python_install_history.json` and `.txt`
+5. Logs to .python_install_history.json and .txt
 
 ### Reproducibility
 
 trackpy generates multiple reproducibility artifacts:
+
 - **requirements.txt** - Standard pip requirements format
 - **install_packages.py** - Executable Python script
 - **Container scripts** - For Singularity definition files
 - **JSON reports** - Complete package metadata
 
-## Usage with Singularity
+## Singularity Container Support
+
+### Generate Container Definition
+
+```python
+# Generate Singularity.def from tracked packages
+trackpy.generate_singularity_def()
+
+# With custom base image
+trackpy.generate_singularity_def(
+    base_image="docker://python:3.11-slim",
+    include_dependencies=True
+)
+
+# Generate and build immediately
+trackpy.generate_singularity_def(build_container=True)
+```
+
+### Build Container
+
+```python
+# Build from definition file
+trackpy.build_singularity_container()
+
+# Custom output name
+trackpy.build_singularity_container("Singularity.def", "my_project.sif")
+```
+
+### Iterative Container Development
+
+```python
+# 1. Install packages during development
+trackpy.install_pip("numpy")
+trackpy.install_pip("pandas")
+
+# 2. Check what's new since last container build
+trackpy.compare_with_singularity()
+
+# 3. Regenerate definition with all packages
+trackpy.generate_singularity_def()
+
+# 4. Build updated container
+trackpy.build_singularity_container()
+```
 
 ### Container Setup
 
@@ -171,11 +220,56 @@ Your Singularity definition should include:
 
 ### Container + Native Workflow
 
-1. Develop interactively in container via `run_ipython.sh`
+1. Develop interactively in container via run_ipython.sh
 2. Install and track packages with trackpy
-3. Generate requirements with `trackpy.generate_requirements()`
-4. Rebuild container with tracked packages in `%post` section
-5. Packages persist in `python_libs/` on host
+3. Generate container definition with `trackpy.generate_singularity_def()`
+4. Build container with updated packages
+5. Packages persist in python_libs/ on host
+
+## Parsing Existing Environments
+
+### From requirements.txt
+
+```python
+# Generate install script from requirements.txt
+trackpy.generate_script_from_requirements()
+
+# Use exact versions from file
+trackpy.generate_script_from_requirements(
+    "requirements.txt", 
+    pin_versions=True
+)
+
+# Install latest versions (ignore pins)
+trackpy.generate_script_from_requirements(
+    "requirements.txt", 
+    pin_versions=False
+)
+```
+
+### From conda environment.yml
+
+```python
+# Parse conda environment (pip packages only)
+trackpy.generate_script_from_conda_env()
+
+# Include both conda and pip packages
+trackpy.generate_script_from_conda_env(
+    "environment.yml", 
+    pip_only=False
+)
+
+# Use exact versions
+trackpy.generate_script_from_conda_env(
+    "environment.yml", 
+    pin_versions=True
+)
+```
+
+**Note**: Parsing conda environment.yml requires PyYAML:
+```bash
+pip install pyyaml
+```
 
 ## Usage with Native Python
 
@@ -231,29 +325,97 @@ for pkg_name, pkg_info in analysis['manually_installed'].items():
 ## Files Generated
 
 ### Tracking Files
+
 - `.python_install_history.json` - Structured install log
 - `.python_install_history.txt` - Human-readable install log
 
 ### Reproducibility Files
+
 - `requirements.txt` - Package requirements
 - `install_packages.py` - Installation script
+- `install_from_requirements.py` - Script from parsed requirements.txt
+- `install_from_conda.py` - Script from parsed environment.yml
 - `python_reproducibility_report_*.json` - Complete report
 - `python_packages.tsv` - Package list (if exported)
 - `python_install_history.tsv` - History (if exported)
+
+### Container Files
+
+- `Singularity.def` - Container definition
+- `*.sif` - Built container image
+
+## Complete Workflow Examples
+
+### 1. Track New Project
+
+```python
+# Install packages as you develop
+trackpy.install_pip("numpy")
+trackpy.install_pip(["pandas", "matplotlib"])
+
+# View what you've installed
+trackpy.show_install_history(format_type="table")
+
+# Generate reproducibility files
+trackpy.generate_full_reproducibility()
+```
+
+### 2. Reproduce Existing Environment
+
+```python
+# From requirements.txt
+trackpy.generate_script_from_requirements("requirements.txt")
+# Then run: python install_from_requirements.py
+
+# From conda environment.yml
+trackpy.generate_script_from_conda_env("environment.yml")
+# Then run: python install_from_conda.py
+```
+
+### 3. Build Production Container
+
+```python
+# After development, create container
+trackpy.generate_singularity_def(
+    include_dependencies=True,
+    system_deps=["libhdf5-dev", "libnetcdf-dev"]
+)
+
+# Build container
+trackpy.build_singularity_container()
+
+# Container now has all tracked packages built-in
+```
+
+### 4. Update Existing Container
+
+```python
+# Install new packages during development
+trackpy.install_pip("scikit-learn")
+
+# Check what's changed
+trackpy.compare_with_singularity()
+
+# Regenerate and rebuild
+trackpy.generate_singularity_def()
+trackpy.build_singularity_container()
+```
 
 ## Comparison with R trackR
 
 trackpy mirrors the design of trackR for R:
 
 | Feature | R (trackR) | Python (trackpy) |
-|---------|-----------|------------------|
-| Module directory | `r_tools/` | `py_tools/` |
-| Package directory | `R_libs/` | `python_libs/` |
-| Startup file | `.Rprofile` | `trackpy_startup.py` |
-| Main module | `track.R` | `track.py` |
-| Launcher | `run_r.sh` | `run_ipython.sh` |
+|---------|------------|------------------|
+| Module directory | r_tools/ | py_tools/ |
+| Package directory | R_libs/ | python_libs/ |
+| Startup file | .Rprofile | trackpy_startup.py |
+| Main module | track.R | track.py |
+| Launcher | run_r.sh | run_ipython.sh |
 | Install tracking | JSON + text logs | JSON + text logs |
 | Reproducibility | Install scripts | Requirements + scripts |
+| Container support | Singularity def generation | Singularity def generation |
+| Environment parsing | renv.lock | requirements.txt, environment.yml |
 
 Both systems work seamlessly with Singularity containers and provide project-local package management.
 
@@ -262,9 +424,9 @@ Both systems work seamlessly with Singularity containers and provide project-loc
 ### trackpy not loading
 
 Check that:
-1. `py_tools/track.py` exists
-2. `py_tools/trackpy_startup.py` exists
-3. Using `./run_ipython.sh` (sets PYTHONSTARTUP)
+- `py_tools/track.py` exists
+- `py_tools/trackpy_startup.py` exists
+- Using `./run_ipython.sh` (sets PYTHONSTARTUP)
 
 ### Packages installing to wrong location
 
@@ -282,11 +444,26 @@ echo $PIP_USER        # Should be 1
 ./run_ipython.sh --use-native
 ```
 
+### Singularity build fails
+
+Ensure:
+- Singularity is installed and in PATH
+- You have permissions (or use `--fakeroot`)
+- Definition file syntax is valid
+
+### PyYAML not found (for conda parsing)
+
+```bash
+pip install pyyaml
+```
+
 ## Requirements
 
 - Python 3.6+
 - IPython
+- pip
 - Singularity (optional, for container support)
+- PyYAML (optional, for conda environment.yml parsing)
 
 ## License
 

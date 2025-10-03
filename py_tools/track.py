@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 trackpy - Python Package Tracking Module
-Version 1.0
+Version 1.1
 
 Tracks project-specific Python package installations and integrates with
 Python/IPython running in Singularity containers or native environments.
@@ -267,11 +267,11 @@ class TrackPy:
         if format_type == "table":
             output = self._format_history_table(history)
             self._display_output(output, use_pager)
-            return None  # Don't return data to avoid printing
+            return None
         elif format_type == "tsv":
             self._export_history_tsv(history, output_file)
-            return None  # Don't return data to avoid printing
-        else:  # text format (original)
+            return None
+        else:  # text format
             output_lines = []
             output_lines.append("\n" + "=" * 50)
             output_lines.append(" Python Package Installation History")
@@ -303,9 +303,9 @@ class TrackPy:
                 output_lines.append("")
             
             self._display_output("\n".join(output_lines), use_pager)
-            return None  # Don't return data to avoid printing
+            return None
         
-        return None  # Don't return history data to avoid JSON output
+        return None
     
     def _format_history_table(self, history):
         """Format installation history as a table (returns string)"""
@@ -361,10 +361,6 @@ class TrackPy:
         
         lines.append("=" * 90 + "\n")
         return "\n".join(lines)
-    
-    def _print_history_table(self, history):
-        """Print installation history as a formatted table"""
-        print(self._format_history_table(history))
     
     def _export_history_tsv(self, history, output_file=None):
         """Export installation history to TSV format"""
@@ -535,11 +531,11 @@ class TrackPy:
         if format_type == "table":
             output = self._format_packages_table(analysis)
             self._display_output(output, use_pager)
-            return None  # Don't return data to avoid printing
+            return None
         elif format_type == "tsv":
             self._export_packages_tsv(analysis, output_file)
-            return None  # Don't return data to avoid printing
-        else:  # text format (original)
+            return None
+        else:  # text format
             output_lines = []
             summary = analysis["summary"]
             
@@ -570,7 +566,7 @@ class TrackPy:
             
             self._display_output("\n".join(output_lines), use_pager)
         
-        return None  # Don't return data for text format either
+        return None
     
     def _format_packages_table(self, analysis):
         """Format package analysis as a table (returns string)"""
@@ -619,7 +615,7 @@ class TrackPy:
                 method = pkg_info.get("install_method", "unknown")
                 timestamp = pkg_info.get("install_timestamp", "")
                 if timestamp:
-                    timestamp = timestamp[:19]  # Trim to YYYY-MM-DD HH:MM:SS
+                    timestamp = timestamp[:19]
                 else:
                     timestamp = "unknown"
                 
@@ -677,10 +673,6 @@ class TrackPy:
         
         lines.append("=" * 100 + "\n")
         return "\n".join(lines)
-    
-    def _print_packages_table(self, analysis):
-        """Print package analysis as a formatted table"""
-        print(self._format_packages_table(analysis))
     
     def _export_packages_tsv(self, analysis, output_file=None):
         """Export package analysis to TSV format"""
@@ -882,7 +874,6 @@ class TrackPy:
         analysis = self.analyze_packages()
         
         if format_type == "python_script":
-            # Same as generate_install_script but with container note
             lines = [
                 "#!/usr/bin/env python3",
                 '"""',
@@ -1091,6 +1082,576 @@ class TrackPy:
         print("  2. Install packages with trackpy.install_pip() etc.")
         print("  3. Use trackpy.help() for available functions")
     
+    def generate_singularity_def(self, output_file="Singularity.def",
+                                 base_image=None,
+                                 include_dependencies=False,
+                                 system_deps=None,
+                                 build_container=False,
+                                 container_name=None):
+        """
+        Generate Singularity definition file
+        
+        Creates a complete Singularity definition file that can reproduce the
+        Python environment. By default only generates the definition file.
+        
+        Args:
+            output_file: Output Singularity definition file path
+            base_image: Base Docker image (default: python:<version>-slim)
+            include_dependencies: Include auto-installed dependencies
+            system_deps: Additional system dependencies to install (list)
+            build_container: If True, also builds the container after generating definition
+            container_name: Output container name (only used if build_container=True)
+        """
+        # Default base image uses current Python version
+        if base_image is None:
+            py_version = platform.python_version()
+            # Use major.minor version only
+            py_short = ".".join(py_version.split(".")[:2])
+            base_image = f"docker://python:{py_short}-slim"
+        
+        # Analyze current packages
+        print("Analyzing Python packages...")
+        analysis = self.analyze_packages()
+        
+        if not analysis["manually_installed"]:
+            raise ValueError("No manually installed packages found. Install packages first with trackpy.install_* functions.")
+        
+        # Build definition file
+        def_lines = [
+            "Bootstrap: docker",
+            f"From: {base_image}",
+            "",
+            "%post",
+            "    # Update system and install build dependencies",
+            "    apt-get update && apt-get install -y --no-install-recommends \\",
+            "        build-essential \\",
+            "        gcc \\",
+            "        g++ \\",
+            "        gfortran \\",
+            "        libssl-dev \\",
+            "        libffi-dev \\",
+            "        python3-dev \\",
+            "        git \\",
+            "        wget \\",
+            "        curl"
+        ]
+        
+        # Add custom system dependencies if provided
+        if system_deps:
+            for dep in system_deps:
+                def_lines.append(f"        {dep} \\")
+        
+        # Close apt-get line
+        last_line = def_lines[-1]
+        def_lines[-1] = last_line.rstrip(" \\")
+        
+        def_lines.extend([
+            "",
+            "    # Clean up apt cache",
+            "    apt-get clean",
+            "    rm -rf /var/lib/apt/lists/*",
+            "",
+            "    # Upgrade pip",
+            "    pip install --upgrade pip setuptools wheel",
+            "",
+            "    # Install Python packages",
+            "    # Manually installed packages"
+        ])
+        
+        # Add manually installed packages
+        pkg_count = 0
+        for pkg_name in sorted(analysis["manually_installed"].keys()):
+            pkg_info = analysis["manually_installed"][pkg_name]
+            version = pkg_info.get("version", "")
+            method = pkg_info.get("install_method", "unknown")
+            
+            if version:
+                def_lines.append(f"    # {pkg_name} ({version}) [{method}]")
+                def_lines.append(f'    pip install {pkg_name}=={version}')
+            else:
+                def_lines.append(f"    # {pkg_name} [{method}]")
+                def_lines.append(f'    pip install {pkg_name}')
+            pkg_count += 1
+        
+        # Add dependencies if requested
+        dep_count = 0
+        if include_dependencies and analysis["dependencies"]:
+            def_lines.extend([
+                "",
+                "    # Auto-installed dependencies",
+                "    # These were automatically installed as dependencies"
+            ])
+            
+            for pkg_name in sorted(analysis["dependencies"].keys()):
+                pkg_info = analysis["dependencies"][pkg_name]
+                version = pkg_info.get("version", "")
+                
+                if version:
+                    def_lines.append(f"    # {pkg_name} ({version}) [dependency]")
+                    def_lines.append(f'    pip install {pkg_name}=={version}')
+                else:
+                    def_lines.append(f"    # {pkg_name} [dependency]")
+                    def_lines.append(f'    pip install {pkg_name}')
+                dep_count += 1
+        
+        # Add environment section
+        def_lines.extend([
+            "",
+            "%environment",
+            "    export LC_ALL=C.UTF-8",
+            "    export LANG=C.UTF-8",
+            "    export PYTHONUNBUFFERED=1",
+            "",
+            "%runscript",
+            '    python "$@"',
+            "",
+            "%labels",
+            "    Generated_by trackpy",
+            f"    Generated_at {datetime.now().isoformat()}",
+            f"    Python_version {platform.python_version()}",
+            f"    Base_image {base_image}",
+            f"    Packages {pkg_count}"
+        ])
+        
+        if include_dependencies:
+            def_lines.append(f"    Dependencies {dep_count}")
+        
+        # Write definition file
+        try:
+            with open(output_file, 'w') as f:
+                f.write("\n".join(def_lines))
+            
+            print(f"\n✓ Singularity definition saved: {output_file}")
+            print(f"   Base image: {base_image}")
+            print(f"   Python version: {platform.python_version()}")
+            print(f"   Manually installed packages: {pkg_count}")
+            if include_dependencies:
+                print(f"   Dependencies included: {dep_count}")
+            
+            # Optionally build container
+            if build_container:
+                print("\nBuilding container...")
+                self.build_singularity_container(
+                    def_file=output_file,
+                    container_name=container_name
+                )
+            else:
+                print("\nTo build container:")
+                print(f"   trackpy.build_singularity_container('{output_file}')")
+                print("\nOr manually:")
+                container_sif = container_name if container_name else output_file.replace(".def", ".sif")
+                print(f"   singularity build --fakeroot {container_sif} {output_file}")
+        
+        except Exception as e:
+            raise Exception(f"Failed to write Singularity definition: {e}")
+        
+        return output_file
+    
+    def build_singularity_container(self, def_file="Singularity.def",
+                                    container_name=None,
+                                    builder_script=None):
+        """
+        Build Singularity container from definition
+        
+        Args:
+            def_file: Singularity definition file
+            container_name: Output container name (default: derived from def_file)
+            builder_script: Path to create_container.sh script (optional)
+        """
+        if not os.path.exists(def_file):
+            raise FileNotFoundError(f"Singularity definition file not found: {def_file}")
+        
+        # Look for create_container.sh in common locations
+        if builder_script is None:
+            possible_locations = [
+                "create_container.sh",
+                "py_tools/create_container.sh",
+                os.path.expanduser("~/bin/create_container.sh"),
+                os.path.join(os.path.dirname(def_file), "create_container.sh")
+            ]
+            
+            for loc in possible_locations:
+                if os.path.exists(loc):
+                    builder_script = loc
+                    break
+        
+        # Build the container
+        if builder_script is not None and os.path.exists(builder_script):
+            print(f"Using builder script: {builder_script}")
+            
+            if container_name is None:
+                cmd = ["bash", builder_script, def_file]
+            else:
+                cmd = ["bash", builder_script, def_file, container_name]
+            
+            print(f"Running: {' '.join(cmd)}")
+            
+            try:
+                result = subprocess.run(cmd, check=True)
+                
+                print("\n✓ Container build completed successfully")
+                # Try to determine actual container name if not specified
+                if container_name is None:
+                    container_name = def_file.replace(".def", ".sif")
+                if os.path.exists(container_name):
+                    size_mb = os.path.getsize(container_name) / (1024 * 1024)
+                    print(f"   Container: {container_name}")
+                    print(f"   Size: {size_mb:.1f} MB")
+                
+                return 0
+            
+            except subprocess.CalledProcessError as e:
+                print(f"\n✗ Container build failed")
+                raise Exception("Container build failed. Check singularity_build.out for details.")
+        
+        else:
+            # Fallback to direct singularity command
+            print("Builder script not found, using direct singularity command")
+            
+            if container_name is None:
+                container_name = def_file.replace(".def", ".sif")
+            
+            cmd = ["singularity", "build", "--fakeroot", container_name, def_file]
+            
+            print(f"Running: {' '.join(cmd)}")
+            
+            try:
+                result = subprocess.run(cmd, check=True, capture_output=True, text=True)
+                
+                print("\n✓ Container build completed successfully")
+                if os.path.exists(container_name):
+                    size_mb = os.path.getsize(container_name) / (1024 * 1024)
+                    print(f"   Container: {container_name}")
+                    print(f"   Size: {size_mb:.1f} MB")
+                
+                return 0
+            
+            except subprocess.CalledProcessError as e:
+                print(f"\n✗ Container build failed")
+                if e.stderr:
+                    print(f"   Error: {e.stderr}")
+                raise Exception("Container build failed. Check output for details.")
+            
+            except FileNotFoundError:
+                raise Exception("singularity command not found. Is Singularity installed?")
+    
+    def compare_with_singularity(self, def_file="Singularity.def"):
+        """
+        Compare current packages with Singularity definition
+        
+        Shows which packages are in the current environment but not in the
+        Singularity definition file (useful before rebuilding)
+        
+        Args:
+            def_file: Singularity definition file path
+        """
+        if not os.path.exists(def_file):
+            raise FileNotFoundError(f"Singularity definition file not found: {def_file}")
+        
+        # Read definition file
+        with open(def_file, 'r') as f:
+            def_lines = f.readlines()
+        
+        # Extract package names from pip install commands
+        def_packages = set()
+        
+        for line in def_lines:
+            line = line.strip()
+            if line.startswith("pip install "):
+                # Extract package name (handle both "pkg" and "pkg==version")
+                pkg_spec = line.replace("pip install ", "").strip()
+                pkg_name = pkg_spec.split("==")[0].split(">=")[0].split("<=")[0]
+                def_packages.add(pkg_name)
+        
+        # Get current packages
+        analysis = self.analyze_packages()
+        current_packages = set(analysis["manually_installed"].keys())
+        
+        # Compare
+        new_packages = current_packages - def_packages
+        removed_packages = def_packages - current_packages
+        
+        print("\n" + "=" * 60)
+        print(" Package Comparison: Current vs Singularity Definition")
+        print("=" * 60)
+        print(f"Definition file: {def_file}")
+        print(f"Packages in definition: {len(def_packages)}")
+        print(f"Packages currently installed: {len(current_packages)}")
+        
+        if new_packages:
+            print("\nNEW packages (not in definition):")
+            print(f"  {', '.join(sorted(new_packages))}")
+            print("\n⚠ Run trackpy.generate_singularity_def() to update definition")
+        
+        if removed_packages:
+            print("\nREMOVED packages (in definition but not currently installed):")
+            print(f"  {', '.join(sorted(removed_packages))}")
+        
+        if not new_packages and not removed_packages:
+            print("\n✓ Definition is up to date with current environment")
+        
+        print("=" * 60)
+        
+        return {
+            "new": list(new_packages),
+            "removed": list(removed_packages),
+            "in_def": list(def_packages),
+            "current": list(current_packages)
+        }
+    
+    def generate_script_from_requirements(self, requirements_file="requirements.txt",
+                                         output_file="install_from_requirements.py",
+                                         pin_versions=True):
+        """
+        Parse requirements.txt file and generate installation script
+        
+        Args:
+            requirements_file: Path to requirements.txt file
+            output_file: Output Python script path
+            pin_versions: If True, install exact versions; if False, install latest
+        """
+        if not os.path.exists(requirements_file):
+            raise FileNotFoundError(f"Requirements file not found: {requirements_file}")
+        
+        print(f"Parsing {requirements_file}...")
+        
+        # Read and parse requirements file
+        packages = []
+        with open(requirements_file, 'r') as f:
+            for line in f:
+                line = line.strip()
+                # Skip comments and empty lines
+                if not line or line.startswith("#"):
+                    continue
+                # Skip editable installs for now
+                if line.startswith("-e "):
+                    print(f"Warning: Skipping editable install: {line}")
+                    continue
+                packages.append(line)
+        
+        if not packages:
+            raise ValueError("No packages found in requirements file")
+        
+        # Generate script
+        script_lines = [
+            "#!/usr/bin/env python3",
+            '"""',
+            "Python Package Installation Script",
+            "Generated from requirements.txt",
+            f"Generated: {datetime.now().isoformat()}",
+            f"Source file: {requirements_file}",
+            f"Version pinning: {'exact versions' if pin_versions else 'latest versions'}",
+            f"Total packages: {len(packages)}",
+            '"""',
+            "",
+            "import subprocess",
+            "import sys",
+            "",
+            "def install_package(package):",
+            '    """Install a single package"""',
+            '    print(f"Installing {package}...")',
+            "    try:",
+            '        subprocess.run([sys.executable, "-m", "pip", "install", package], check=True)',
+            '        print(f"✓ {package} installed successfully")',
+            "    except subprocess.CalledProcessError as e:",
+            '        print(f"✗ Failed to install {package}: {e}")',
+            "",
+            "if __name__ == '__main__':",
+            '    print("Installing packages from requirements.txt...")',
+            '    print()',
+            ""
+        ]
+        
+        # Add packages
+        for pkg in packages:
+            if pin_versions:
+                # Keep version specifiers
+                script_lines.append(f'    install_package("{pkg}")')
+            else:
+                # Remove version specifiers
+                pkg_name = pkg.split("==")[0].split(">=")[0].split("<=")[0].split("~=")[0]
+                script_lines.append(f'    install_package("{pkg_name}")')
+        
+        script_lines.extend([
+            "",
+            '    print()',
+            '    print("Installation complete!")'
+        ])
+        
+        # Write script
+        try:
+            with open(output_file, 'w') as f:
+                f.write("\n".join(script_lines))
+            
+            # Make executable
+            os.chmod(output_file, 0o755)
+            
+            print(f"\n✓ Installation script saved: {output_file}")
+            print(f"   Source: {requirements_file}")
+            print(f"   Version pinning: {'exact versions' if pin_versions else 'latest versions'}")
+            print(f"   Total packages: {len(packages)}")
+            print("\nTo install packages:")
+            print(f"   python {output_file}")
+        
+        except Exception as e:
+            raise Exception(f"Failed to write install script: {e}")
+        
+        return output_file
+    
+    def generate_script_from_conda_env(self, env_file="environment.yml",
+                                       output_file="install_from_conda.py",
+                                       pin_versions=True,
+                                       pip_only=True):
+        """
+        Parse conda environment.yml file and generate installation script
+        
+        Args:
+            env_file: Path to environment.yml file
+            output_file: Output Python script path
+            pin_versions: If True, install exact versions; if False, install latest
+            pip_only: If True, only include pip packages; if False, include conda packages too
+        """
+        if not os.path.exists(env_file):
+            raise FileNotFoundError(f"Environment file not found: {env_file}")
+        
+        try:
+            import yaml
+        except ImportError:
+            raise ImportError("PyYAML is required to parse conda environment files. Install with: pip install pyyaml")
+        
+        print(f"Parsing {env_file}...")
+        
+        # Read and parse environment file
+        with open(env_file, 'r') as f:
+            env_data = yaml.safe_load(f)
+        
+        env_name = env_data.get("name", "unknown")
+        python_version = None
+        conda_packages = []
+        pip_packages = []
+        
+        # Parse dependencies
+        dependencies = env_data.get("dependencies", [])
+        for dep in dependencies:
+            if isinstance(dep, str):
+                # Conda package
+                if dep.startswith("python"):
+                    python_version = dep
+                else:
+                    conda_packages.append(dep)
+            elif isinstance(dep, dict) and "pip" in dep:
+                # Pip packages
+                pip_packages.extend(dep["pip"])
+        
+        if not pip_packages and not conda_packages:
+            raise ValueError("No packages found in environment file")
+        
+        # Generate script
+        script_lines = [
+            "#!/usr/bin/env python3",
+            '"""',
+            "Python Package Installation Script",
+            "Generated from conda environment.yml",
+            f"Generated: {datetime.now().isoformat()}",
+            f"Source file: {env_file}",
+            f"Environment name: {env_name}",
+            f"Python version: {python_version if python_version else 'not specified'}",
+            f"Version pinning: {'exact versions' if pin_versions else 'latest versions'}",
+            f"Conda packages: {len(conda_packages)}",
+            f"Pip packages: {len(pip_packages)}",
+            '"""',
+            "",
+            "import subprocess",
+            "import sys",
+            "",
+            "def install_pip_package(package):",
+            '    """Install a package with pip"""',
+            '    print(f"Installing {package} (pip)...")',
+            "    try:",
+            '        subprocess.run([sys.executable, "-m", "pip", "install", package], check=True)',
+            '        print(f"✓ {package} installed successfully")',
+            "    except subprocess.CalledProcessError as e:",
+            '        print(f"✗ Failed to install {package}: {e}")',
+            ""
+        ]
+        
+        if not pip_only:
+            script_lines.extend([
+                "def install_conda_package(package):",
+                '    """Install a package with conda"""',
+                '    print(f"Installing {package} (conda)...")',
+                "    try:",
+                '        subprocess.run(["conda", "install", "-y", package], check=True)',
+                '        print(f"✓ {package} installed successfully")',
+                "    except subprocess.CalledProcessError as e:",
+                '        print(f"✗ Failed to install {package}: {e}")',
+                ""
+            ])
+        
+        script_lines.extend([
+            "if __name__ == '__main__':",
+            f'    print("Installing packages from {env_file}...")',
+            '    print()',
+            ""
+        ])
+        
+        # Add conda packages if not pip_only
+        if not pip_only and conda_packages:
+            script_lines.append("    # Conda packages")
+            for pkg in conda_packages:
+                if pin_versions:
+                    script_lines.append(f'    install_conda_package("{pkg}")')
+                else:
+                    # Remove version specifiers
+                    pkg_name = pkg.split("=")[0]
+                    script_lines.append(f'    install_conda_package("{pkg_name}")')
+            script_lines.append("")
+        
+        # Add pip packages
+        if pip_packages:
+            script_lines.append("    # Pip packages")
+            for pkg in pip_packages:
+                if pin_versions:
+                    script_lines.append(f'    install_pip_package("{pkg}")')
+                else:
+                    # Remove version specifiers
+                    pkg_name = pkg.split("==")[0].split(">=")[0].split("<=")[0].split("~=")[0]
+                    script_lines.append(f'    install_pip_package("{pkg_name}")')
+        
+        script_lines.extend([
+            "",
+            '    print()',
+            '    print("Installation complete!")'
+        ])
+        
+        # Write script
+        try:
+            with open(output_file, 'w') as f:
+                f.write("\n".join(script_lines))
+            
+            # Make executable
+            os.chmod(output_file, 0o755)
+            
+            print(f"\n✓ Installation script saved: {output_file}")
+            print(f"   Source: {env_file}")
+            print(f"   Environment: {env_name}")
+            if python_version:
+                print(f"   Python version: {python_version}")
+            print(f"   Version pinning: {'exact versions' if pin_versions else 'latest versions'}")
+            if not pip_only:
+                print(f"   Conda packages: {len(conda_packages)}")
+            print(f"   Pip packages: {len(pip_packages)}")
+            print("\nTo install packages:")
+            print(f"   python {output_file}")
+            
+            if not pip_only and conda_packages:
+                print("\nNote: Conda packages require conda to be installed")
+        
+        except Exception as e:
+            raise Exception(f"Failed to write install script: {e}")
+        
+        return output_file
+    
     def help(self, use_pager=True):
         """
         Display help information for trackpy functions
@@ -1189,6 +1750,59 @@ class TrackPy:
         help_text.append("    # Creates analysis, report, requirements.txt, and install script")
         help_text.append("")
         
+        help_text.append("SINGULARITY CONTAINER FUNCTIONS:")
+        help_text.append("-" * 40)
+        
+        help_text.append("trackpy.generate_singularity_def() - Generate Singularity definition")
+        help_text.append("  Examples:")
+        help_text.append("    # Generate definition only (default)")
+        help_text.append("    trackpy.generate_singularity_def()")
+        help_text.append("    # Generate and build container")
+        help_text.append("    trackpy.generate_singularity_def(build_container=True)")
+        help_text.append("    # With dependencies and custom base image")
+        help_text.append("    trackpy.generate_singularity_def(")
+        help_text.append('        base_image="docker://python:3.11-slim",')
+        help_text.append("        include_dependencies=True")
+        help_text.append("    )")
+        help_text.append("")
+        
+        help_text.append("trackpy.build_singularity_container() - Build container from definition")
+        help_text.append("  Examples:")
+        help_text.append("    trackpy.build_singularity_container()")
+        help_text.append('    trackpy.build_singularity_container("Singularity.def", "my_project.sif")')
+        help_text.append("")
+        
+        help_text.append("trackpy.compare_with_singularity() - Compare with definition")
+        help_text.append("  Examples:")
+        help_text.append("    trackpy.compare_with_singularity()")
+        help_text.append('    trackpy.compare_with_singularity("Singularity.def")')
+        help_text.append("")
+        
+        help_text.append("PARSING EXISTING ENVIRONMENTS:")
+        help_text.append("-" * 40)
+        
+        help_text.append("trackpy.generate_script_from_requirements() - Parse requirements.txt")
+        help_text.append("  Examples:")
+        help_text.append("    # Parse and generate install script")
+        help_text.append("    trackpy.generate_script_from_requirements()")
+        help_text.append("    # Use exact versions from file")
+        help_text.append('    trackpy.generate_script_from_requirements("requirements.txt", pin_versions=True)')
+        help_text.append("    # Install latest versions")
+        help_text.append('    trackpy.generate_script_from_requirements("requirements.txt", pin_versions=False)')
+        help_text.append("")
+        
+        help_text.append("trackpy.generate_script_from_conda_env() - Parse environment.yml")
+        help_text.append("  Examples:")
+        help_text.append("    # Parse conda environment (pip packages only)")
+        help_text.append("    trackpy.generate_script_from_conda_env()")
+        help_text.append("    # Include both conda and pip packages")
+        help_text.append('    trackpy.generate_script_from_conda_env("environment.yml", pip_only=False)')
+        help_text.append("    # Use exact versions")
+        help_text.append('    trackpy.generate_script_from_conda_env("environment.yml", pin_versions=True)')
+        help_text.append("    # Install latest versions")
+        help_text.append('    trackpy.generate_script_from_conda_env("environment.yml", pin_versions=False)')
+        help_text.append("")
+        
         help_text.append("UTILITY FUNCTIONS:")
         help_text.append("-" * 40)
         
@@ -1215,6 +1829,25 @@ class TrackPy:
         help_text.append("   # Then run: pip install -r requirements.txt")
         help_text.append("")
         
+        help_text.append("4. Iterative container development:")
+        help_text.append("   # Install packages during project")
+        help_text.append('   trackpy.install_pip("numpy")')
+        help_text.append('   trackpy.install_pip("pandas")')
+        help_text.append("   # Check what's new")
+        help_text.append("   trackpy.compare_with_singularity()")
+        help_text.append("   # Regenerate definition with all packages")
+        help_text.append("   trackpy.generate_singularity_def()")
+        help_text.append("   # Build container")
+        help_text.append("   trackpy.build_singularity_container()")
+        help_text.append("")
+        
+        help_text.append("5. Import existing environment:")
+        help_text.append("   # From requirements.txt")
+        help_text.append('   trackpy.generate_script_from_requirements("requirements.txt")')
+        help_text.append("   # From conda environment.yml")
+        help_text.append('   trackpy.generate_script_from_conda_env("environment.yml")')
+        help_text.append("")
+        
         help_text.append("KEY FEATURES:")
         help_text.append("-" * 40)
         help_text.append("+ Tracks installations in .python_install_history.json")
@@ -1222,6 +1855,9 @@ class TrackPy:
         help_text.append("+ Supports pip, git repositories")
         help_text.append("+ Generates reproducible requirements.txt and install scripts")
         help_text.append("+ Creates container-ready installation commands")
+        help_text.append("+ Generates complete Singularity definitions")
+        help_text.append("+ Supports iterative container rebuilding")
+        help_text.append("+ Parses existing requirements.txt and conda environment.yml")
         help_text.append("+ Maintains project-local library in python_libs/")
         help_text.append("")
         
